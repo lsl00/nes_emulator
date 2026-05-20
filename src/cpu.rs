@@ -1,5 +1,5 @@
-use crate::opcode::*;
 use crate::bus::Bus;
+use crate::opcode::*;
 
 pub struct CPU {
     pub register_a: u8,
@@ -79,20 +79,22 @@ impl CPU {
             AddressingMode::Immediate => self.program_counter,
             AddressingMode::ZeroPage => self.mem_read(self.program_counter) as u16,
             AddressingMode::Absolute => self.mem_read_u16(self.program_counter),
-            AddressingMode::ZeroPage_X => {
-                self.mem_read(self.program_counter).wrapping_add(self.register_x) as u16
-            }
-            AddressingMode::ZeroPage_Y => {
-                self.mem_read(self.program_counter).wrapping_add(self.register_y) as u16
-            }
-            AddressingMode::Absolute_X => {
-                self.mem_read_u16(self.program_counter).wrapping_add(self.register_x as u16)
-            }
-            AddressingMode::Absolute_Y => {
-                self.mem_read_u16(self.program_counter).wrapping_add(self.register_y as u16)
-            }
+            AddressingMode::ZeroPage_X => self
+                .mem_read(self.program_counter)
+                .wrapping_add(self.register_x) as u16,
+            AddressingMode::ZeroPage_Y => self
+                .mem_read(self.program_counter)
+                .wrapping_add(self.register_y) as u16,
+            AddressingMode::Absolute_X => self
+                .mem_read_u16(self.program_counter)
+                .wrapping_add(self.register_x as u16),
+            AddressingMode::Absolute_Y => self
+                .mem_read_u16(self.program_counter)
+                .wrapping_add(self.register_y as u16),
             AddressingMode::Indirect_X => {
-                let ptr: u8 = self.mem_read(self.program_counter).wrapping_add(self.register_x);
+                let ptr: u8 = self
+                    .mem_read(self.program_counter)
+                    .wrapping_add(self.register_x);
                 let lo = self.mem_read(ptr as u16);
                 let hi = self.mem_read(ptr.wrapping_add(1) as u16);
                 (hi as u16) << 8 | (lo as u16)
@@ -104,18 +106,18 @@ impl CPU {
                 ((hi as u16) << 8 | (lo as u16)).wrapping_add(self.register_y as u16)
             }
             AddressingMode::NoneAddressing => {
-                panic!("mode {:?} is not supported",mode);
+                panic!("mode {:?} is not supported", mode);
             }
         }
     }
 
-    
     pub fn reset(&mut self) {
         self.register_a = 0;
         self.register_x = 0;
         self.register_y = 0;
         self.status = 0;
 
+        // self.program_counter = 0x0600;
         self.program_counter = self.mem_read_u16(0xFFFC);
     }
     pub fn load_and_run(&mut self, program: Vec<u8>) {
@@ -125,9 +127,9 @@ impl CPU {
     }
     pub fn load(&mut self, program: Vec<u8>) {
         for i in 0..(program.len() as u16) {
-            self.mem_write(0x0000 + i, program[i as usize]);
+            self.mem_write(0x0600 + i, program[i as usize]);
         }
-        self.mem_write_u16(0xFFFC, 0x8000);
+        self.mem_write_u16(0xFFFC, 0x0600);
     }
     fn push_u8(&mut self, data: u8) {
         self.mem_write(0x0100 + self.stack_pointer as u16, data);
@@ -171,11 +173,10 @@ impl CPU {
         self.update_zero_and_negative_flags(self.register_a);
     }
 
-    fn add_to_register_a(&mut self,data: u8) {
-        let result = self.register_a as u16 +
-            data as u16 +
-            if (self.status & CARRY) > 0 {1} else {0};
-        
+    fn add_to_register_a(&mut self, data: u8) {
+        let result =
+            self.register_a as u16 + data as u16 + if (self.status & CARRY) > 0 { 1 } else { 0 };
+
         if result > 0xFF {
             self.status |= CARRY;
         } else {
@@ -218,10 +219,11 @@ impl CPU {
         self.mem_write(addr, data);
         self.update_zero_and_negative_flags(data);
     }
-    fn branch(&mut self,condition: bool) {
+    fn branch(&mut self, condition: bool) {
         if condition {
             let jump = self.mem_read(self.program_counter) as i8;
-            let jump_addr = self.program_counter
+            let jump_addr = self
+                .program_counter
                 .wrapping_add(1)
                 .wrapping_add(jump as u16);
             self.program_counter = jump_addr;
@@ -236,9 +238,9 @@ impl CPU {
         } else {
             self.status &= !ZERO;
         }
-        self.status = (self.status & 0b0011_1111) | ((data & 0b1100_0000));
+        self.status = (self.status & 0b0011_1111) | (data & 0b1100_0000);
     }
-    fn cmp(&mut self, reg : u8, mode: &AddressingMode) {
+    fn cmp(&mut self, reg: u8, mode: &AddressingMode) {
         let addr = self.get_operand_address(&mode);
         let data = self.mem_read(addr);
         if data <= reg {
@@ -255,21 +257,21 @@ impl CPU {
         self.update_zero_and_negative_flags(result);
         self.mem_write(addr, result);
     }
-    fn dex(&mut self){
+    fn dex(&mut self) {
         self.register_x = self.register_x.wrapping_sub(1);
         self.update_zero_and_negative_flags(self.register_x);
     }
-    fn dey(&mut self){
+    fn dey(&mut self) {
         self.register_y = self.register_y.wrapping_sub(1);
         self.update_zero_and_negative_flags(self.register_y);
     }
-    fn eor(&mut self,mode: &AddressingMode) {
+    fn eor(&mut self, mode: &AddressingMode) {
         let addr = self.get_operand_address(&mode);
         let data = self.mem_read(addr);
         self.register_a ^= data;
         self.update_zero_and_negative_flags(self.register_a);
     }
-    fn inc(&mut self,mode: &AddressingMode) {
+    fn inc(&mut self, mode: &AddressingMode) {
         let addr = self.get_operand_address(&mode);
         let data = self.mem_read(addr);
         let result = data.wrapping_add(1);
@@ -305,7 +307,7 @@ impl CPU {
         self.update_zero_and_negative_flags(data);
         self.mem_write(addr, data);
     }
-    fn ora(&mut self,mode: &AddressingMode) {
+    fn ora(&mut self, mode: &AddressingMode) {
         let addr = self.get_operand_address(&mode);
         let data = self.mem_read(addr);
         self.register_a |= data;
@@ -375,19 +377,19 @@ impl CPU {
         let addr = self.get_operand_address(&mode);
         self.mem_write(addr, self.register_y);
     }
-    fn set_register_a(&mut self, nv : u8) {
+    fn set_register_a(&mut self, nv: u8) {
         self.register_a = nv;
         self.update_zero_and_negative_flags(self.register_a);
     }
-    fn set_register_x(&mut self, nv : u8) {
+    fn set_register_x(&mut self, nv: u8) {
         self.register_x = nv;
         self.update_zero_and_negative_flags(self.register_x);
     }
-    fn set_register_y(&mut self, nv : u8) {
+    fn set_register_y(&mut self, nv: u8) {
         self.register_y = nv;
         self.update_zero_and_negative_flags(self.register_y);
     }
-    fn update_zero_and_negative_flags(&mut self,result: u8) {
+    fn update_zero_and_negative_flags(&mut self, result: u8) {
         if result == 0 {
             self.status |= ZERO;
         } else {
@@ -400,24 +402,30 @@ impl CPU {
         }
     }
     pub fn run(&mut self) {
+        self.run_with_callback(|_| {});
+    }
+    pub fn run_with_callback<F>(&mut self, mut callback: F)
+    where
+        F: FnMut(&mut CPU),
+    {
         loop {
+            callback(self);
+
             let opcode = self.mem_read(self.program_counter);
             self.program_counter += 1;
             let program_counter_state = self.program_counter;
             let op: &OpCode = *OPCODES_MAP.get(&opcode).unwrap();
-            
+
             match opcode {
                 0x00 => {
                     // BRK
                     return;
                 }
                 0x40 => {
-                    todo!(
-                        "RTI"
-                    )
+                    todo!("RTI")
                 }
                 0xEA => continue, //NOP
-                
+
                 0x69 | 0x65 | 0x75 | 0x6D | 0x7D | 0x79 | 0x61 | 0x71 => {
                     self.adc(&op.mode);
                 }
@@ -440,7 +448,7 @@ impl CPU {
                 }
                 0xF0 => {
                     //BEQ
-                    self.branch(self.status & ZERO  != 0);
+                    self.branch(self.status & ZERO != 0);
                 }
                 0x30 => {
                     // BMI
@@ -482,7 +490,7 @@ impl CPU {
                 }
                 0xB8 => {
                     // CLV
-                    self.status &= !OVERFLOW; 
+                    self.status &= !OVERFLOW;
                 }
                 0xC9 | 0xC5 | 0xD5 | 0xCD | 0xDD | 0xD9 | 0xC1 | 0xD1 => {
                     self.cmp(self.register_a, &op.mode);
@@ -493,7 +501,7 @@ impl CPU {
                 0xC0 | 0xC4 | 0xCC => {
                     self.cmp(self.register_y, &op.mode);
                 }
-                
+
                 0xC6 | 0xD6 | 0xCE | 0xDE => {
                     self.dec(&op.mode);
                 }
@@ -637,9 +645,9 @@ impl CPU {
                     // TYA
                     self.set_register_a(self.register_y);
                 }
-                _ => todo!()
+                _ => todo!(),
             }
-            
+
             if self.program_counter == program_counter_state {
                 self.program_counter += (op.bytes - 1) as u16;
             }
