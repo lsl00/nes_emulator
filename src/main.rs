@@ -18,6 +18,7 @@ pub mod bus;
 pub mod cartridge;
 pub mod cpu;
 pub mod opcode;
+pub mod ppu;
 pub mod trace;
 fn main() {
     let sdl_context = sdl2::init().unwrap();
@@ -41,7 +42,7 @@ fn main() {
         std::process::exit(0);
     }
     let mut rom = std::fs::File::open(&args[1]).unwrap();
-    let mut rom_data : Vec<u8> = Vec::new();
+    let mut rom_data: Vec<u8> = Vec::new();
     rom.read_to_end(&mut rom_data).unwrap();
     let mut cpu = CPU::new(Bus::new(Rom::new(&rom_data).unwrap()));
     // cpu.load(game_code);
@@ -50,8 +51,8 @@ fn main() {
 
     // let mut screen_state = [0 as u8; 32 * 3 * 32];
     // let mut rng = rand::rng();
-    cpu.run_with_callback(move |cpu|{
-        println!("{}",trace(cpu));
+    cpu.run_with_callback(move |cpu| {
+        println!("{}", trace(cpu));
     });
     // cpu.run_with_callback(move |cpu| {
     //     handle_user_input(cpu, &mut event_pump);

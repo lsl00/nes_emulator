@@ -37,9 +37,9 @@ pub enum AddressingMode {
     NoneAddressing,
 }
 pub trait Mem {
-    fn mem_read(&self, addr: u16) -> u8;
+    fn mem_read(&mut self, addr: u16) -> u8;
     fn mem_write(&mut self, addr: u16, data: u8);
-    fn mem_read_u16(&self, pos: u16) -> u16 {
+    fn mem_read_u16(&mut self, pos: u16) -> u16 {
         let lo = self.mem_read(pos) as u16;
         let hi = self.mem_read(pos + 1) as u16;
         (hi << 8) | lo
@@ -50,13 +50,13 @@ pub trait Mem {
     }
 }
 impl Mem for CPU {
-    fn mem_read_u16(&self, pos: u16) -> u16 {
+    fn mem_read_u16(&mut self, pos: u16) -> u16 {
         self.bus.mem_read_u16(pos)
     }
     fn mem_write_u16(&mut self, pos: u16, data: u16) {
         self.bus.mem_write_u16(pos, data);
     }
-    fn mem_read(&self, addr: u16) -> u8 {
+    fn mem_read(&mut self, addr: u16) -> u8 {
         self.bus.mem_read(addr)
     }
     fn mem_write(&mut self, addr: u16, data: u8) {
@@ -80,22 +80,16 @@ impl CPU {
             AddressingMode::Immediate => addr,
             AddressingMode::ZeroPage => self.mem_read(addr) as u16,
             AddressingMode::Absolute => self.mem_read_u16(addr),
-            AddressingMode::ZeroPage_X => self
-                .mem_read(addr)
-                .wrapping_add(self.register_x) as u16,
-            AddressingMode::ZeroPage_Y => self
-                .mem_read(addr)
-                .wrapping_add(self.register_y) as u16,
-            AddressingMode::Absolute_X => self
-                .mem_read_u16(addr)
-                .wrapping_add(self.register_x as u16),
-            AddressingMode::Absolute_Y => self
-                .mem_read_u16(addr)
-                .wrapping_add(self.register_y as u16),
+            AddressingMode::ZeroPage_X => self.mem_read(addr).wrapping_add(self.register_x) as u16,
+            AddressingMode::ZeroPage_Y => self.mem_read(addr).wrapping_add(self.register_y) as u16,
+            AddressingMode::Absolute_X => {
+                self.mem_read_u16(addr).wrapping_add(self.register_x as u16)
+            }
+            AddressingMode::Absolute_Y => {
+                self.mem_read_u16(addr).wrapping_add(self.register_y as u16)
+            }
             AddressingMode::Indirect_X => {
-                let ptr: u8 = self
-                    .mem_read(addr)
-                    .wrapping_add(self.register_x);
+                let ptr: u8 = self.mem_read(addr).wrapping_add(self.register_x);
                 let lo = self.mem_read(ptr as u16);
                 let hi = self.mem_read(ptr.wrapping_add(1) as u16);
                 (hi as u16) << 8 | (lo as u16)
@@ -684,7 +678,7 @@ impl CPU {
                     } else {
                         self.status &= !CARRY;
                     }
-                    if bit6^bit5 > 0 {
+                    if bit6 ^ bit5 > 0 {
                         self.status |= OVERFLOW;
                     } else {
                         self.status &= !OVERFLOW;
@@ -748,23 +742,20 @@ impl CPU {
                 0xEB => {
                     self.sbc(&op.mode);
                 }
-                0x1A | 0x3A | 0x5A | 0x7A | 0xDA | 0xFA |
-                0x02 | 0x12 | 0x22 | 0x32 | 0x42 | 0x52 | 0x62 | 0x72 |
-                0x92 | 0xb2 | 0xd2 | 0xf2 => {
+                0x1A | 0x3A | 0x5A | 0x7A | 0xDA | 0xFA | 0x02 | 0x12 | 0x22 | 0x32 | 0x42
+                | 0x52 | 0x62 | 0x72 | 0x92 | 0xb2 | 0xd2 | 0xf2 => {
                     // NOP
                     continue;
                 }
-                0x80 | 0x82 | 0x89 | 0xC2 | 0xE2 | 0x0C | 0x1C | 0x3C
-                | 0x5C | 0x7C | 0xDC | 0xFC | 0x04 | 0x44 | 0x64 | 0x14
-                | 0x34 | 0x54 | 0x74 | 0xD4 | 0xF4 => {
+                0x80 | 0x82 | 0x89 | 0xC2 | 0xE2 | 0x0C | 0x1C | 0x3C | 0x5C | 0x7C | 0xDC
+                | 0xFC | 0x04 | 0x44 | 0x64 | 0x14 | 0x34 | 0x54 | 0x74 | 0xD4 | 0xF4 => {
                     // NOP
                     let addr = self.get_operand_address(&op.mode);
                     let _ = self.mem_read(addr);
                 }
                 0x8B | 0x93 | 0x9B | 0x9C | 0x9E | 0x9F | 0xAB | 0xBB => {
                     unreachable!("Unstable.")
-                }
-                // _ => todo!(),
+                } // _ => todo!(),
             }
 
             if self.program_counter == program_counter_state {
