@@ -41,9 +41,9 @@ impl Rom {
         let skip_trainer = raw[6] & 0b100 != 0;
 
         let prg_rom_start = 16 + if skip_trainer { 512 } else { 0 };
-        let chr_rom_start = prg_rom_size + prg_rom_size;
+        let chr_rom_start = prg_rom_start + prg_rom_size;
         Ok(Rom {
-            prg_rom: raw[prg_rom_start..(prg_rom_size + prg_rom_start)].to_vec(),
+            prg_rom: raw[prg_rom_start..(prg_rom_start + prg_rom_size)].to_vec(),
             chr_rom: raw[chr_rom_start..(chr_rom_start + chr_rom_size)].to_vec(),
             mapper: mapper,
             screen_mirroring: screen_mirroring,

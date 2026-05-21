@@ -20,6 +20,8 @@ const BREAK2: u8 = 0b0010_0000;
 const OVERFLOW: u8 = 0b0100_0000;
 const NEGATIVE: u8 = 0b1000_0000;
 
+const STACK_RESET: u8 = 0xFD;
+
 #[derive(Debug)]
 #[allow(non_camel_case_types)]
 pub enum AddressingMode {
@@ -62,7 +64,7 @@ impl Mem for CPU {
     }
 }
 impl CPU {
-    pub fn new() -> Self {
+    pub fn new(bus: Bus) -> Self {
         CPU {
             register_a: 0,
             register_x: 0,
@@ -70,37 +72,36 @@ impl CPU {
             stack_pointer: 0xFF,
             status: 0,
             program_counter: 0,
-            bus: Bus::new(),
+            bus: bus,
         }
     }
-
-    fn get_operand_address(&mut self, mode: &AddressingMode) -> u16 {
+    pub fn get_absolute_address(&self, mode: &AddressingMode, addr: u16) -> u16 {
         match mode {
-            AddressingMode::Immediate => self.program_counter,
-            AddressingMode::ZeroPage => self.mem_read(self.program_counter) as u16,
-            AddressingMode::Absolute => self.mem_read_u16(self.program_counter),
+            AddressingMode::Immediate => addr,
+            AddressingMode::ZeroPage => self.mem_read(addr) as u16,
+            AddressingMode::Absolute => self.mem_read_u16(addr),
             AddressingMode::ZeroPage_X => self
-                .mem_read(self.program_counter)
+                .mem_read(addr)
                 .wrapping_add(self.register_x) as u16,
             AddressingMode::ZeroPage_Y => self
-                .mem_read(self.program_counter)
+                .mem_read(addr)
                 .wrapping_add(self.register_y) as u16,
             AddressingMode::Absolute_X => self
-                .mem_read_u16(self.program_counter)
+                .mem_read_u16(addr)
                 .wrapping_add(self.register_x as u16),
             AddressingMode::Absolute_Y => self
-                .mem_read_u16(self.program_counter)
+                .mem_read_u16(addr)
                 .wrapping_add(self.register_y as u16),
             AddressingMode::Indirect_X => {
                 let ptr: u8 = self
-                    .mem_read(self.program_counter)
+                    .mem_read(addr)
                     .wrapping_add(self.register_x);
                 let lo = self.mem_read(ptr as u16);
                 let hi = self.mem_read(ptr.wrapping_add(1) as u16);
                 (hi as u16) << 8 | (lo as u16)
             }
             AddressingMode::Indirect_Y => {
-                let ptr: u8 = self.mem_read(self.program_counter);
+                let ptr: u8 = self.mem_read(addr);
                 let lo = self.mem_read(ptr as u16);
                 let hi = self.mem_read(ptr.wrapping_add(1) as u16);
                 ((hi as u16) << 8 | (lo as u16)).wrapping_add(self.register_y as u16)
@@ -110,12 +111,16 @@ impl CPU {
             }
         }
     }
+    fn get_operand_address(&mut self, mode: &AddressingMode) -> u16 {
+        self.get_absolute_address(mode, self.program_counter)
+    }
 
     pub fn reset(&mut self) {
         self.register_a = 0;
         self.register_x = 0;
         self.register_y = 0;
-        self.status = 0;
+        self.stack_pointer = STACK_RESET;
+        self.status = INTERRUPT_DISABLE | BREAK2;
 
         // self.program_counter = 0x0600;
         self.program_counter = self.mem_read_u16(0xFFFC);
@@ -415,14 +420,17 @@ impl CPU {
             self.program_counter += 1;
             let program_counter_state = self.program_counter;
             let op: &OpCode = *OPCODES_MAP.get(&opcode).unwrap();
-
             match opcode {
                 0x00 => {
                     // BRK
                     return;
                 }
                 0x40 => {
-                    todo!("RTI")
+                    // RTI
+                    self.status = self.pop_u8();
+                    self.status &= !BREAK;
+                    self.status |= BREAK2;
+                    self.program_counter = self.pop_u16();
                 }
                 0xEA => continue, //NOP
 
@@ -580,6 +588,7 @@ impl CPU {
                 0x28 => {
                     // PLP
                     self.status = self.pop_u8() & 0b1110_1111;
+                    self.status |= BREAK2;
                 }
                 0x2A => {
                     self.rol_accumulator();
@@ -645,7 +654,117 @@ impl CPU {
                     // TYA
                     self.set_register_a(self.register_y);
                 }
-                _ => todo!(),
+
+                /* unofficial */
+                0x4B => {
+                    // ALR
+                    let addr = self.get_operand_address(&op.mode);
+                    let data = self.mem_read(addr);
+                    self.register_a &= data;
+                    self.lsr_accumulator();
+                }
+                0x0B | 0x2B => {
+                    // ANC
+                    self.and(&op.mode); // AND immediate
+                    if self.status & NEGATIVE > 0 {
+                        self.status |= CARRY;
+                    } else {
+                        self.status &= !CARRY;
+                    }
+                }
+                0x6B => {
+                    // ARR
+                    self.and(&op.mode);
+                    self.ror_accumulator();
+                    let result = self.register_a;
+                    let bit6 = (result & 0b0100_0000) >> 6;
+                    let bit5 = (result & 0b0010_0000) >> 5;
+                    if bit6 > 0 {
+                        self.status |= CARRY;
+                    } else {
+                        self.status &= !CARRY;
+                    }
+                    if bit6^bit5 > 0 {
+                        self.status |= OVERFLOW;
+                    } else {
+                        self.status &= !OVERFLOW;
+                    }
+                }
+                0xCB => {
+                    // AXS
+                    let addr = self.get_operand_address(&op.mode);
+                    let data = self.mem_read(addr);
+
+                    let x_and_a = self.register_a & self.register_x;
+                    let result = x_and_a.wrapping_sub(data);
+
+                    if data <= x_and_a {
+                        self.status |= CARRY;
+                    } else {
+                        // Not Sure
+                        self.status &= !CARRY;
+                    }
+                    self.register_x = result;
+                    self.update_zero_and_negative_flags(result);
+                }
+                0xA3 | 0xA7 | 0xAF | 0xB3 | 0xB7 | 0xBF => {
+                    // LAX
+                    self.lda(&op.mode);
+                    self.set_register_x(self.register_a);
+                }
+                0x83 | 0x87 | 0x8F | 0x97 => {
+                    // SAX
+                    let addr = self.get_operand_address(&op.mode);
+                    self.mem_write(addr, self.register_a & self.register_x);
+                }
+                0xC3 | 0xC7 | 0xCF | 0xD3 | 0xD7 | 0xDB | 0xDF => {
+                    // DCP
+                    self.dec(&op.mode);
+                    self.cmp(self.register_a, &op.mode);
+                }
+                0xE3 | 0xE7 | 0xEF | 0xF3 | 0xF7 | 0xFB | 0xFF => {
+                    // ISC
+                    self.inc(&op.mode);
+                    self.sbc(&op.mode);
+                }
+                0x23 | 0x27 | 0x2F | 0x33 | 0x37 | 0x3B | 0x3F => {
+                    // RLA
+                    self.rol(&op.mode);
+                    self.and(&op.mode);
+                }
+                0x63 | 0x67 | 0x6F | 0x73 | 0x77 | 0x7B | 0x7F => {
+                    // RRA
+                    self.ror(&op.mode);
+                    self.adc(&op.mode);
+                }
+                0x03 | 0x07 | 0x0F | 0x13 | 0x17 | 0x1B | 0x1F => {
+                    self.asl(&op.mode);
+                    self.ora(&op.mode);
+                }
+                0x43 | 0x47 | 0x4F | 0x53 | 0x57 | 0x5B | 0x5F => {
+                    self.lsr(&op.mode);
+                    self.eor(&op.mode);
+                }
+                0xEB => {
+                    self.sbc(&op.mode);
+                }
+                0x1A | 0x3A | 0x5A | 0x7A | 0xDA | 0xFA |
+                0x02 | 0x12 | 0x22 | 0x32 | 0x42 | 0x52 | 0x62 | 0x72 |
+                0x92 | 0xb2 | 0xd2 | 0xf2 => {
+                    // NOP
+                    continue;
+                }
+                0x80 | 0x82 | 0x89 | 0xC2 | 0xE2 | 0x0C | 0x1C | 0x3C
+                | 0x5C | 0x7C | 0xDC | 0xFC | 0x04 | 0x44 | 0x64 | 0x14
+                | 0x34 | 0x54 | 0x74 | 0xD4 | 0xF4 => {
+                    // NOP
+                    let addr = self.get_operand_address(&op.mode);
+                    let _ = self.mem_read(addr);
+                }
+                0x8B | 0x93 | 0x9B | 0x9C | 0x9E | 0x9F | 0xAB | 0xBB => {
+                    unreachable!("Unstable.")
+                }
+                // _ => todo!(),
             }
 
             if self.program_counter == program_counter_state {
