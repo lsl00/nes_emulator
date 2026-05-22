@@ -64,11 +64,14 @@ impl Mem for Bus {
             0x2000 | 0x2001 | 0x2003 | 0x2005 | 0x2006 | 0x4014 => {
                 panic!("Attempt to read from write-only PPU address {:x}", addr);
             }
+            0x2002 => self.ppu.read_status(),
+            0x2004 => self.ppu.read_omadata(),
             0x2007 => self.ppu.read_data(),
             0x2008..=PPU_REGISTERS_MIRRORS_END => {
                 let mirror_down_addr = addr & 0b0010000_00000111;
                 self.mem_read(mirror_down_addr)
             }
+            0x4014 => todo!("DMA"),
             0x8000..=0xFFFF => self.read_prg_rom(addr),
             _ => {
                 // println!("Ignoring mem access at {}", addr);
@@ -83,12 +86,17 @@ impl Mem for Bus {
                 self.cpu_vram[mirror_down_addr as usize] = data;
             }
             0x2000 => self.ppu.write_to_ctrl(data),
+            0x2001 => self.ppu.write_to_mask(data),
+            0x2003 => self.ppu.write_to_oamaddr(data),
+            0x2004 => self.ppu.write_to_oma(data),
+            0x2005 => self.ppu.write_to_scroll(data),
             0x2006 => self.ppu.write_to_ppu_addr(data),
             0x2007 => self.ppu.write_data(data),
             0x2008..=PPU_REGISTERS_MIRRORS_END => {
                 let mirror_down_addr = addr & 0b0010000_00000111;
                 self.mem_write(mirror_down_addr, data);
             }
+
             0x8000..=0xFFFF => {
                 panic!("Attempt to write to Cartridge ROM space")
             }

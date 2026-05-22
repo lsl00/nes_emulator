@@ -75,7 +75,7 @@ impl CPU {
             bus: bus,
         }
     }
-    pub fn get_absolute_address(&self, mode: &AddressingMode, addr: u16) -> u16 {
+    pub fn get_absolute_address(&mut self, mode: &AddressingMode, addr: u16) -> u16 {
         match mode {
             AddressingMode::Immediate => addr,
             AddressingMode::ZeroPage => self.mem_read(addr) as u16,
