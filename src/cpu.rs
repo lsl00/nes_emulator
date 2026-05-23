@@ -1,14 +1,14 @@
 use crate::bus::Bus;
 use crate::opcode::*;
 
-pub struct CPU {
+pub struct CPU<'a> {
     pub register_a: u8,
     pub register_x: u8,
     pub register_y: u8,
     pub stack_pointer: u8,
     pub status: u8, // Carry, Zero, Interrupt Disable, Decimal Mode, Break Command, Overflow, Negative
     pub program_counter: u16,
-    pub bus: Bus,
+    pub bus: Bus<'a>,
 }
 
 const CARRY: u8 = 0b0000_0001;
@@ -49,7 +49,7 @@ pub trait Mem {
         self.mem_write(pos + 1, (data >> 8) as u8);
     }
 }
-impl Mem for CPU {
+impl<'a> Mem for CPU<'a> {
     fn mem_read_u16(&mut self, pos: u16) -> u16 {
         self.bus.mem_read_u16(pos)
     }
@@ -63,8 +63,8 @@ impl Mem for CPU {
         self.bus.mem_write(addr, data);
     }
 }
-impl CPU {
-    pub fn new(bus: Bus) -> Self {
+impl<'a> CPU<'a> {
+    pub fn new(bus: Bus<'a>) -> Self {
         CPU {
             register_a: 0,
             register_x: 0,
@@ -468,6 +468,35 @@ impl CPU {
             self.status &= !NEGATIVE;
         }
     }
+    fn interrupt_nmi(&mut self) {
+        self.push_u16(self.program_counter);
+        let mut flag = self.status;
+        flag |= BREAK2;
+        flag &= !BREAK;
+        self.push_u8(flag);
+        self.status |= INTERRUPT_DISABLE;
+        self.bus.tick(2);
+        self.program_counter = self.mem_read_u16(0xFFFA);
+    }
+    fn interrupt_irq(&mut self) {
+        if self.status & INTERRUPT_DISABLE != 0 {
+            return;
+        }
+        self.push_u16(self.program_counter);
+        let mut flag = self.status;
+        flag |= BREAK2;
+        flag &= !BREAK;
+        self.push_u8(flag);
+        self.status |= INTERRUPT_DISABLE;
+        self.bus.tick(2);
+        self.program_counter = self.mem_read_u16(0xFFFE);
+    }
+    fn interrupt_brk(&mut self) {
+        self.push_u16(self.program_counter.wrapping_add(1));
+        self.push_u8(self.status | BREAK | BREAK2);
+        self.status |= INTERRUPT_DISABLE;
+        self.program_counter = self.mem_read_u16(0xFFFE);
+    }
     pub fn run(&mut self) {
         self.run_with_callback(|_| {});
     }
@@ -476,6 +505,9 @@ impl CPU {
         F: FnMut(&mut CPU),
     {
         loop {
+            if let Some(_) = self.bus.poll_nmi_status() {
+                self.interrupt_nmi();
+            }
             callback(self);
 
             let opcode = self.mem_read(self.program_counter);
@@ -488,7 +520,7 @@ impl CPU {
             match opcode {
                 0x00 => {
                     // BRK
-                    return;
+                    self.interrupt_brk();
                 }
                 0x40 => {
                     // RTI

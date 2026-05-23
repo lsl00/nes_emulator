@@ -1,5 +1,25 @@
 use crate::cartridge::Mirroring;
 
+#[rustfmt::skip]
+
+pub static SYSTEM_PALLETE: [(u8,u8,u8); 64] = [
+   (0x80, 0x80, 0x80), (0x00, 0x3D, 0xA6), (0x00, 0x12, 0xB0), (0x44, 0x00, 0x96), (0xA1, 0x00, 0x5E),
+   (0xC7, 0x00, 0x28), (0xBA, 0x06, 0x00), (0x8C, 0x17, 0x00), (0x5C, 0x2F, 0x00), (0x10, 0x45, 0x00),
+   (0x05, 0x4A, 0x00), (0x00, 0x47, 0x2E), (0x00, 0x41, 0x66), (0x00, 0x00, 0x00), (0x05, 0x05, 0x05),
+   (0x05, 0x05, 0x05), (0xC7, 0xC7, 0xC7), (0x00, 0x77, 0xFF), (0x21, 0x55, 0xFF), (0x82, 0x37, 0xFA),
+   (0xEB, 0x2F, 0xB5), (0xFF, 0x29, 0x50), (0xFF, 0x22, 0x00), (0xD6, 0x32, 0x00), (0xC4, 0x62, 0x00),
+   (0x35, 0x80, 0x00), (0x05, 0x8F, 0x00), (0x00, 0x8A, 0x55), (0x00, 0x99, 0xCC), (0x21, 0x21, 0x21),
+   (0x09, 0x09, 0x09), (0x09, 0x09, 0x09), (0xFF, 0xFF, 0xFF), (0x0F, 0xD7, 0xFF), (0x69, 0xA2, 0xFF),
+   (0xD4, 0x80, 0xFF), (0xFF, 0x45, 0xF3), (0xFF, 0x61, 0x8B), (0xFF, 0x88, 0x33), (0xFF, 0x9C, 0x12),
+   (0xFA, 0xBC, 0x20), (0x9F, 0xE3, 0x0E), (0x2B, 0xF0, 0x35), (0x0C, 0xF0, 0xA4), (0x05, 0xFB, 0xFF),
+   (0x5E, 0x5E, 0x5E), (0x0D, 0x0D, 0x0D), (0x0D, 0x0D, 0x0D), (0xFF, 0xFF, 0xFF), (0xA6, 0xFC, 0xFF),
+   (0xB3, 0xEC, 0xFF), (0xDA, 0xAB, 0xEB), (0xFF, 0xA8, 0xF9), (0xFF, 0xAB, 0xB3), (0xFF, 0xD2, 0xB0),
+   (0xFF, 0xEF, 0xA6), (0xFF, 0xF7, 0x9C), (0xD7, 0xE8, 0x95), (0xA6, 0xED, 0xAF), (0xA2, 0xF2, 0xDA),
+   (0x99, 0xFF, 0xFC), (0xDD, 0xDD, 0xDD), (0x11, 0x11, 0x11), (0x11, 0x11, 0x11)
+];
+
+// 8KiB [0x0..0x2000] for chr_rom, contains 512 8x8x2bits tiles.
+//
 pub struct NesPPU {
     pub chr_rom: Vec<u8>,
     pub palette_table: [u8; 32],
@@ -17,6 +37,7 @@ pub struct NesPPU {
 
     scanline: u16,
     cycles: usize,
+    pub interrupt: Option<u8>,
 }
 
 impl NesPPU {
@@ -37,16 +58,21 @@ impl NesPPU {
             mirroring,
             scanline: 0,
             cycles: 0,
+            interrupt: None,
         }
+    }
+    fn trigger_nmi(&mut self) {
+        self.interrupt = Some(1);
     }
     pub fn tick(&mut self, cycles: usize) -> bool {
         self.cycles += cycles;
-        if self.cycles >= 341 {
+        while self.cycles >= 341 {
+            self.cycles -= 341;
             self.scanline += 1;
             if self.scanline == 241 {
+                self.status.set_vblank();
                 if self.ctrl.generate_vblank_nmi() {
-                    self.status.set_vblank();
-                    todo!("Trigger NMI");
+                    self.trigger_nmi();
                 }
             }
             if self.scanline >= 262 {
@@ -56,6 +82,13 @@ impl NesPPU {
             }
         }
         return false;
+    }
+    pub fn oam_dma(&mut self, datas: &[u8]) {
+        assert!(datas.len() == 256);
+        self.oam_data.copy_from_slice(datas);
+    }
+    pub fn poll_nmi_status(&mut self) -> Option<u8> {
+        self.interrupt.take()
     }
     pub fn write_to_scroll(&mut self, value: u8) {
         self.addr.update_scroll(value);
@@ -83,7 +116,11 @@ impl NesPPU {
         self.addr.update_addr(value);
     }
     pub fn write_to_ctrl(&mut self, value: u8) {
+        let before_nmi_status = self.ctrl.generate_vblank_nmi();
         self.ctrl.update(value);
+        if !before_nmi_status && self.ctrl.generate_vblank_nmi() && self.status.is_in_vblank() {
+            self.interrupt = Some(1);
+        }
     }
     fn increment_vram_addr(&mut self) {
         self.addr.increment_addr(self.ctrl.vram_addr_increment());
@@ -115,7 +152,28 @@ impl NesPPU {
         let addr = self.addr.get_addr();
         self.increment_vram_addr();
         match addr {
-            _ => todo!(),
+            0..=0x1fff => {
+                if addr as usize >= self.chr_rom.len() {
+                    return;
+                }
+                self.chr_rom[addr as usize] = data;
+            }
+            0x2000..=0x3eff => {
+                let mirror_addr = self.mirror_vram_addr(addr);
+                self.vram[mirror_addr as usize] = data;
+            }
+            0x3f00..=0x3fff => {
+                let mut palette_addr = (addr - 0x3f00) % 32;
+                palette_addr = match palette_addr {
+                    0x10 => 0x00,
+                    0x14 => 0x04,
+                    0x18 => 0x08,
+                    0x1c => 0x0c,
+                    _ => palette_addr,
+                };
+                self.palette_table[palette_addr as usize] = data;
+            }
+            _ => panic!("unexpected access to mirrored space {}", addr),
         }
     }
     // Horizontal:
@@ -225,6 +283,20 @@ impl ControlRegister {
     pub fn generate_vblank_nmi(&self) -> bool {
         self.bits & GENERATE_NMI > 0
     }
+    pub fn bknd_pattern_addr(&self) -> u16 {
+        if self.bits & BACKGROUND_PATTER_ADDR > 0 {
+            0x1000
+        } else {
+            0x0000
+        }
+    }
+    pub fn sprite_pattern_addr(&self) -> u16 {
+        if self.bits & SPRITE_PATTERN_ADDR > 0 {
+            0x1000
+        } else {
+            0x0000
+        }
+    }
 }
 
 const GREY_SCALE: u8 = 0b0000_0001; // Set only grey output.
@@ -267,5 +339,8 @@ impl StatusRegister {
     }
     pub fn set_vblank(&mut self) {
         self.bits |= VBLANK;
+    }
+    pub fn is_in_vblank(&self) -> bool {
+        self.bits & VBLANK > 0
     }
 }
