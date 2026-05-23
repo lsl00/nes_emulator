@@ -75,37 +75,61 @@ impl CPU {
             bus: bus,
         }
     }
-    pub fn get_absolute_address(&mut self, mode: &AddressingMode, addr: u16) -> u16 {
+    pub fn get_absolute_address(&mut self, mode: &AddressingMode, addr: u16) -> (u16, bool) {
         match mode {
-            AddressingMode::Immediate => addr,
-            AddressingMode::ZeroPage => self.mem_read(addr) as u16,
-            AddressingMode::Absolute => self.mem_read_u16(addr),
-            AddressingMode::ZeroPage_X => self.mem_read(addr).wrapping_add(self.register_x) as u16,
-            AddressingMode::ZeroPage_Y => self.mem_read(addr).wrapping_add(self.register_y) as u16,
+            AddressingMode::Immediate => (addr, false),
+            AddressingMode::ZeroPage => (self.mem_read(addr) as u16, false),
+            AddressingMode::Absolute => (self.mem_read_u16(addr), false),
+            AddressingMode::ZeroPage_X => (
+                self.mem_read(addr).wrapping_add(self.register_x) as u16,
+                false,
+            ),
+            AddressingMode::ZeroPage_Y => (
+                self.mem_read(addr).wrapping_add(self.register_y) as u16,
+                false,
+            ),
             AddressingMode::Absolute_X => {
-                self.mem_read_u16(addr).wrapping_add(self.register_x as u16)
+                let addr = self.mem_read_u16(addr);
+                let target = addr.wrapping_add(self.register_x as u16);
+                if target & 0xff00 == addr & 0xff00 {
+                    (target, false)
+                } else {
+                    (target, true)
+                }
             }
             AddressingMode::Absolute_Y => {
-                self.mem_read_u16(addr).wrapping_add(self.register_y as u16)
+                let addr = self.mem_read_u16(addr);
+                let target = addr.wrapping_add(self.register_y as u16);
+                if target & 0xff00 == addr & 0xff00 {
+                    (target, false)
+                } else {
+                    (target, true)
+                }
             }
             AddressingMode::Indirect_X => {
                 let ptr: u8 = self.mem_read(addr).wrapping_add(self.register_x);
                 let lo = self.mem_read(ptr as u16);
                 let hi = self.mem_read(ptr.wrapping_add(1) as u16);
-                (hi as u16) << 8 | (lo as u16)
+                ((hi as u16) << 8 | (lo as u16), false)
             }
             AddressingMode::Indirect_Y => {
                 let ptr: u8 = self.mem_read(addr);
                 let lo = self.mem_read(ptr as u16);
                 let hi = self.mem_read(ptr.wrapping_add(1) as u16);
-                ((hi as u16) << 8 | (lo as u16)).wrapping_add(self.register_y as u16)
+                let addr = (hi as u16) << 8 | (lo as u16);
+                let target = addr.wrapping_add(self.register_y as u16);
+                if target & 0xff00 == addr & 0xff00 {
+                    (target, false)
+                } else {
+                    (target, true)
+                }
             }
             AddressingMode::NoneAddressing => {
                 panic!("mode {:?} is not supported", mode);
             }
         }
     }
-    fn get_operand_address(&mut self, mode: &AddressingMode) -> u16 {
+    fn get_operand_address(&mut self, mode: &AddressingMode) -> (u16, bool) {
         self.get_absolute_address(mode, self.program_counter)
     }
 
@@ -148,28 +172,44 @@ impl CPU {
         (hi << 8) | lo
     }
     fn lda(&mut self, mode: &AddressingMode) {
-        let addr = self.get_operand_address(mode);
+        let (addr, page_cross) = self.get_operand_address(mode);
         let value = self.mem_read(addr);
         self.register_a = value;
         self.update_zero_and_negative_flags(self.register_a);
+
+        if page_cross {
+            self.bus.tick(1);
+        }
     }
     fn ldx(&mut self, mode: &AddressingMode) {
-        let addr = self.get_operand_address(&mode);
+        let (addr, page_cross) = self.get_operand_address(&mode);
         let value = self.mem_read(addr);
         self.register_x = value;
         self.update_zero_and_negative_flags(self.register_x);
+
+        if page_cross {
+            self.bus.tick(1);
+        }
     }
     fn ldy(&mut self, mode: &AddressingMode) {
-        let addr = self.get_operand_address(&mode);
+        let (addr, page_cross) = self.get_operand_address(&mode);
         let value = self.mem_read(addr);
         self.register_y = value;
         self.update_zero_and_negative_flags(self.register_y);
+
+        if page_cross {
+            self.bus.tick(1);
+        }
     }
     fn and(&mut self, mode: &AddressingMode) {
-        let addr = self.get_operand_address(mode);
+        let (addr, page_cross) = self.get_operand_address(mode);
         let value = self.mem_read(addr);
         self.register_a &= value;
         self.update_zero_and_negative_flags(self.register_a);
+
+        if page_cross {
+            self.bus.tick(1);
+        }
     }
 
     fn add_to_register_a(&mut self, data: u8) {
@@ -192,9 +232,13 @@ impl CPU {
         self.register_a = result;
     }
     fn adc(&mut self, mode: &AddressingMode) {
-        let addr = self.get_operand_address(mode);
+        let (addr, _page_cross) = self.get_operand_address(mode);
         let value = self.mem_read(addr);
         self.add_to_register_a(value);
+
+        if _page_cross {
+            self.bus.tick(1);
+        }
     }
     fn asl_accumulator(&mut self) {
         let old_a = self.register_a;
@@ -206,8 +250,8 @@ impl CPU {
         }
         self.update_zero_and_negative_flags(self.register_a);
     }
-    fn asl(&mut self, mode: &AddressingMode) {
-        let addr = self.get_operand_address(&mode);
+    fn asl(&mut self, mode: &AddressingMode) -> u8 {
+        let (addr, _) = self.get_operand_address(&mode);
         let data = self.mem_read(addr);
         if data >= 128 {
             self.status |= CARRY;
@@ -217,19 +261,24 @@ impl CPU {
         let data = data << 1;
         self.mem_write(addr, data);
         self.update_zero_and_negative_flags(data);
+        data
     }
     fn branch(&mut self, condition: bool) {
         if condition {
             let jump = self.mem_read(self.program_counter) as i8;
-            let jump_addr = self
-                .program_counter
-                .wrapping_add(1)
-                .wrapping_add(jump as u16);
+            let base_addr = self.program_counter.wrapping_add(1);
+            let jump_addr = base_addr.wrapping_add(jump as u16);
             self.program_counter = jump_addr;
+
+            if base_addr & 0xff00 == jump_addr & 0xff00 {
+                self.bus.tick(1);
+            } else {
+                self.bus.tick(2);
+            }
         }
     }
     fn bit_test(&mut self, mode: &AddressingMode) {
-        let addr = self.get_operand_address(&mode);
+        let (addr, _) = self.get_operand_address(&mode);
         let data = self.mem_read(addr);
 
         if self.register_a & data == 0 {
@@ -240,7 +289,7 @@ impl CPU {
         self.status = (self.status & 0b0011_1111) | (data & 0b1100_0000);
     }
     fn cmp(&mut self, reg: u8, mode: &AddressingMode) {
-        let addr = self.get_operand_address(&mode);
+        let (addr, page_cross) = self.get_operand_address(&mode);
         let data = self.mem_read(addr);
         if data <= reg {
             self.status |= CARRY;
@@ -248,9 +297,13 @@ impl CPU {
             self.status &= !CARRY;
         }
         self.update_zero_and_negative_flags(reg.wrapping_sub(data));
+
+        if page_cross {
+            self.bus.tick(1);
+        }
     }
     fn dec(&mut self, mode: &AddressingMode) {
-        let addr = self.get_operand_address(&mode);
+        let (addr, _) = self.get_operand_address(&mode);
         let data = self.mem_read(addr);
         let result = data.wrapping_sub(1);
         self.update_zero_and_negative_flags(result);
@@ -265,13 +318,17 @@ impl CPU {
         self.update_zero_and_negative_flags(self.register_y);
     }
     fn eor(&mut self, mode: &AddressingMode) {
-        let addr = self.get_operand_address(&mode);
+        let (addr, page_cross) = self.get_operand_address(&mode);
         let data = self.mem_read(addr);
         self.register_a ^= data;
         self.update_zero_and_negative_flags(self.register_a);
+
+        if page_cross {
+            self.bus.tick(1);
+        }
     }
     fn inc(&mut self, mode: &AddressingMode) {
-        let addr = self.get_operand_address(&mode);
+        let (addr, _) = self.get_operand_address(&mode);
         let data = self.mem_read(addr);
         let result = data.wrapping_add(1);
         self.update_zero_and_negative_flags(result);
@@ -294,8 +351,8 @@ impl CPU {
         self.register_a >>= 1;
         self.update_zero_and_negative_flags(self.register_a);
     }
-    fn lsr(&mut self, mode: &AddressingMode) {
-        let addr = self.get_operand_address(&mode);
+    fn lsr(&mut self, mode: &AddressingMode) -> u8 {
+        let (addr, _) = self.get_operand_address(&mode);
         let data = self.mem_read(addr);
         if data & 0x01 > 0 {
             self.status |= CARRY;
@@ -305,12 +362,17 @@ impl CPU {
         let data = data >> 1;
         self.update_zero_and_negative_flags(data);
         self.mem_write(addr, data);
+        data
     }
     fn ora(&mut self, mode: &AddressingMode) {
-        let addr = self.get_operand_address(&mode);
+        let (addr, page_cross) = self.get_operand_address(&mode);
         let data = self.mem_read(addr);
         self.register_a |= data;
         self.update_zero_and_negative_flags(self.register_a);
+
+        if page_cross {
+            self.bus.tick(1);
+        }
     }
     fn rol_accumulator(&mut self) {
         let old_a = self.register_a;
@@ -323,8 +385,8 @@ impl CPU {
         self.register_a = (old_a << 1) | current_carry;
         self.update_zero_and_negative_flags(self.register_a);
     }
-    fn rol(&mut self, mode: &AddressingMode) {
-        let addr = self.get_operand_address(&mode);
+    fn rol(&mut self, mode: &AddressingMode) -> u8 {
+        let (addr, _) = self.get_operand_address(&mode);
         let data = self.mem_read(addr);
         let current_carry = self.status & CARRY;
         if data >= 128 {
@@ -335,6 +397,7 @@ impl CPU {
         let data = (data << 1) | current_carry;
         self.mem_write(addr, data);
         self.update_zero_and_negative_flags(data);
+        data
     }
     fn ror_accumulator(&mut self) {
         let current_carry = (self.status & CARRY) << 7;
@@ -346,8 +409,8 @@ impl CPU {
         self.register_a = (self.register_a >> 1) | current_carry;
         self.update_zero_and_negative_flags(self.register_a);
     }
-    fn ror(&mut self, mode: &AddressingMode) {
-        let addr = self.get_operand_address(&mode);
+    fn ror(&mut self, mode: &AddressingMode) -> u8 {
+        let (addr, _) = self.get_operand_address(&mode);
         let data = self.mem_read(addr);
         let current_carry = (self.status & CARRY) << 7;
         if data & 0x01 > 0 {
@@ -358,22 +421,27 @@ impl CPU {
         let data = (data >> 1) | current_carry;
         self.update_zero_and_negative_flags(data);
         self.mem_write(addr, data);
+        data
     }
     fn sbc(&mut self, mode: &AddressingMode) {
-        let addr = self.get_operand_address(&mode);
+        let (addr, page_cross) = self.get_operand_address(&mode);
         let data = self.mem_read(addr);
         self.add_to_register_a(!data);
+
+        if page_cross {
+            self.bus.tick(1);
+        }
     }
     fn sta(&mut self, mode: &AddressingMode) {
-        let addr = self.get_operand_address(&mode);
+        let (addr, _) = self.get_operand_address(&mode);
         self.mem_write(addr, self.register_a);
     }
     fn stx(&mut self, mode: &AddressingMode) {
-        let addr = self.get_operand_address(&mode);
+        let (addr, _) = self.get_operand_address(&mode);
         self.mem_write(addr, self.register_x);
     }
     fn sty(&mut self, mode: &AddressingMode) {
-        let addr = self.get_operand_address(&mode);
+        let (addr, _) = self.get_operand_address(&mode);
         self.mem_write(addr, self.register_y);
     }
     fn set_register_a(&mut self, nv: u8) {
@@ -414,6 +482,9 @@ impl CPU {
             self.program_counter += 1;
             let program_counter_state = self.program_counter;
             let op: &OpCode = *OPCODES_MAP.get(&opcode).unwrap();
+
+            self.bus.tick(op.cycles as usize);
+
             match opcode {
                 0x00 => {
                     // BRK
@@ -438,7 +509,7 @@ impl CPU {
                     self.asl_accumulator();
                 }
                 0x06 | 0x16 | 0x0E | 0x1E => {
-                    self.asl(&op.mode);
+                    let _ = self.asl(&op.mode);
                 }
                 0x90 => {
                     // BCC
@@ -588,13 +659,13 @@ impl CPU {
                     self.rol_accumulator();
                 }
                 0x26 | 0x36 | 0x2E | 0x3E => {
-                    self.rol(&op.mode);
+                    let _ = self.rol(&op.mode);
                 }
                 0x6A => {
                     self.ror_accumulator();
                 }
                 0x66 | 0x76 | 0x6E | 0x7E => {
-                    self.ror(&op.mode);
+                    let _ = self.ror(&op.mode);
                 }
                 0x60 => {
                     // RTS
@@ -652,7 +723,7 @@ impl CPU {
                 /* unofficial */
                 0x4B => {
                     // ALR
-                    let addr = self.get_operand_address(&op.mode);
+                    let (addr, _) = self.get_operand_address(&op.mode);
                     let data = self.mem_read(addr);
                     self.register_a &= data;
                     self.lsr_accumulator();
@@ -686,7 +757,7 @@ impl CPU {
                 }
                 0xCB => {
                     // AXS
-                    let addr = self.get_operand_address(&op.mode);
+                    let (addr, _) = self.get_operand_address(&op.mode);
                     let data = self.mem_read(addr);
 
                     let x_and_a = self.register_a & self.register_x;
@@ -703,41 +774,61 @@ impl CPU {
                 }
                 0xA3 | 0xA7 | 0xAF | 0xB3 | 0xB7 | 0xBF => {
                     // LAX
-                    self.lda(&op.mode);
+                    // self.lda(&op.mode);
+                    let (addr, _) = self.get_operand_address(&op.mode);
+                    let data = self.mem_read(addr);
+                    self.register_a = data;
                     self.set_register_x(self.register_a);
                 }
                 0x83 | 0x87 | 0x8F | 0x97 => {
                     // SAX
-                    let addr = self.get_operand_address(&op.mode);
+                    let (addr, _) = self.get_operand_address(&op.mode);
                     self.mem_write(addr, self.register_a & self.register_x);
                 }
                 0xC3 | 0xC7 | 0xCF | 0xD3 | 0xD7 | 0xDB | 0xDF => {
                     // DCP
-                    self.dec(&op.mode);
-                    self.cmp(self.register_a, &op.mode);
+                    let (addr, _) = self.get_operand_address(&op.mode);
+                    let mut data = self.mem_read(addr);
+                    data = data.wrapping_sub(1);
+                    self.mem_write(addr, data);
+                    // self._update_zero_and_negative_flags(data);
+                    if data <= self.register_a {
+                        self.status |= CARRY;
+                    } else {
+                        self.status &= !CARRY;
+                    }
+
+                    self.update_zero_and_negative_flags(self.register_a.wrapping_sub(data));
                 }
                 0xE3 | 0xE7 | 0xEF | 0xF3 | 0xF7 | 0xFB | 0xFF => {
                     // ISC
-                    self.inc(&op.mode);
-                    self.sbc(&op.mode);
+                    // self.inc(&op.mode);
+                    // self.sbc(&op.mode);
+                    let (addr, _) = self.get_operand_address(&op.mode);
+                    let data = self.mem_read(addr).wrapping_add(1);
+                    self.mem_write(addr, data);
+                    self.add_to_register_a(!data);
                 }
                 0x23 | 0x27 | 0x2F | 0x33 | 0x37 | 0x3B | 0x3F => {
                     // RLA
-                    self.rol(&op.mode);
-                    self.and(&op.mode);
+                    let data = self.rol(&op.mode);
+                    self.register_a &= data;
+                    self.update_zero_and_negative_flags(self.register_a);
                 }
                 0x63 | 0x67 | 0x6F | 0x73 | 0x77 | 0x7B | 0x7F => {
                     // RRA
-                    self.ror(&op.mode);
-                    self.adc(&op.mode);
+                    let data = self.ror(&op.mode);
+                    self.add_to_register_a(data);
                 }
                 0x03 | 0x07 | 0x0F | 0x13 | 0x17 | 0x1B | 0x1F => {
-                    self.asl(&op.mode);
-                    self.ora(&op.mode);
+                    let data = self.asl(&op.mode);
+                    self.register_a |= data;
+                    self.update_zero_and_negative_flags(self.register_a);
                 }
                 0x43 | 0x47 | 0x4F | 0x53 | 0x57 | 0x5B | 0x5F => {
-                    self.lsr(&op.mode);
-                    self.eor(&op.mode);
+                    let data = self.lsr(&op.mode);
+                    self.register_a ^= data;
+                    self.update_zero_and_negative_flags(self.register_a);
                 }
                 0xEB => {
                     self.sbc(&op.mode);
@@ -750,8 +841,11 @@ impl CPU {
                 0x80 | 0x82 | 0x89 | 0xC2 | 0xE2 | 0x0C | 0x1C | 0x3C | 0x5C | 0x7C | 0xDC
                 | 0xFC | 0x04 | 0x44 | 0x64 | 0x14 | 0x34 | 0x54 | 0x74 | 0xD4 | 0xF4 => {
                     // NOP
-                    let addr = self.get_operand_address(&op.mode);
+                    let (addr, page_cross) = self.get_operand_address(&op.mode);
                     let _ = self.mem_read(addr);
+                    if page_cross {
+                        self.bus.tick(1);
+                    }
                 }
                 0x8B | 0x93 | 0x9B | 0x9C | 0x9E | 0x9F | 0xAB | 0xBB => {
                     unreachable!("Unstable.")

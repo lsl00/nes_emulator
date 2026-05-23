@@ -6,14 +6,17 @@ pub struct NesPPU {
     pub vram: [u8; 2048],
     pub oam_data: [u8; 256],
 
-    pub ctrl: ControlRegister, // 0x2000
-    pub mask: MaskRegister, // 0x2001, write-only
+    pub ctrl: ControlRegister,  // 0x2000
+    pub mask: MaskRegister,     // 0x2001, write-only
     pub status: StatusRegister, // 0x2002, read-only
-    pub oam_addr: u8, // 0x2003, write-only
+    pub oam_addr: u8,           // 0x2003, write-only
     internal_data_buf: u8,
     pub addr: AddrScrollRegister, // 0x2005,0x2006, write-only
 
     pub mirroring: Mirroring,
+
+    scanline: u16,
+    cycles: usize,
 }
 
 impl NesPPU {
@@ -32,7 +35,27 @@ impl NesPPU {
             ctrl: ControlRegister::new(),
 
             mirroring,
+            scanline: 0,
+            cycles: 0,
         }
+    }
+    pub fn tick(&mut self, cycles: usize) -> bool {
+        self.cycles += cycles;
+        if self.cycles >= 341 {
+            self.scanline += 1;
+            if self.scanline == 241 {
+                if self.ctrl.generate_vblank_nmi() {
+                    self.status.set_vblank();
+                    todo!("Trigger NMI");
+                }
+            }
+            if self.scanline >= 262 {
+                self.scanline = 0;
+                self.status.reset_vblank();
+                return true;
+            }
+        }
+        return false;
     }
     pub fn write_to_scroll(&mut self, value: u8) {
         self.addr.update_scroll(value);
@@ -52,7 +75,9 @@ impl NesPPU {
     }
     pub fn read_status(&mut self) -> u8 {
         self.addr.reset_latch();
-        self.status.bits
+        let current_status = self.status.bits;
+        self.status.bits &= !VBLANK;
+        current_status
     }
     pub fn write_to_ppu_addr(&mut self, value: u8) {
         self.addr.update_addr(value);
@@ -78,7 +103,11 @@ impl NesPPU {
                 self.internal_data_buf = self.vram[self.mirror_vram_addr(addr) as usize];
                 result
             }
-            0x3f00..0x3fff => self.palette_table[(addr - 0x3f00) as usize],
+            0x3F10 | 0x3F14 | 0x3F18 | 0x3F1C => {
+                let real_addr = addr - 0x3f10;
+                self.palette_table[real_addr as usize]
+            }
+            0x3f00..=0x3fff => self.palette_table[((addr - 0x3f00) & 0x20) as usize],
             _ => panic!("unexpected access to mirrored space {}", addr),
         }
     }
@@ -193,10 +222,12 @@ impl ControlRegister {
     pub fn update(&mut self, data: u8) {
         self.bits = data;
     }
+    pub fn generate_vblank_nmi(&self) -> bool {
+        self.bits & GENERATE_NMI > 0
+    }
 }
 
-
-const GREY_SCALE:u8 = 0b0000_0001; // Set only grey output.
+const GREY_SCALE: u8 = 0b0000_0001; // Set only grey output.
 const BACKGROUND_LEFTMOST: u8 = 0b0000_0010; // 0: hide leftmost background 8 pixels
 const SPRITE_LEFTMOST: u8 = 0b0000_0100; // 0: hide leftmost sprite 8 pixels
 const ENABLE_BACKGROUND_RENDER: u8 = 0b0000_1000;
@@ -230,5 +261,11 @@ impl StatusRegister {
     }
     pub fn update(&mut self, data: u8) {
         self.bits = data;
+    }
+    pub fn reset_vblank(&mut self) {
+        self.bits &= !VBLANK;
+    }
+    pub fn set_vblank(&mut self) {
+        self.bits |= VBLANK;
     }
 }

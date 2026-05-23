@@ -34,6 +34,8 @@ pub struct Bus {
     cpu_vram: [u8; 2048],
     prg_rom: Vec<u8>,
     ppu: NesPPU,
+
+    cycles: usize,
 }
 
 impl Bus {
@@ -43,6 +45,8 @@ impl Bus {
             cpu_vram: [0; 2048],
             prg_rom: rom.prg_rom,
             ppu: ppu,
+
+            cycles: 0,
         }
     }
     fn read_prg_rom(&self, mut addr: u16) -> u8 {
@@ -51,6 +55,10 @@ impl Bus {
             addr = addr % 0x4000;
         }
         self.prg_rom[addr as usize]
+    }
+    pub fn tick(&mut self, cycles: usize) {
+        self.cycles += cycles;
+        self.ppu.tick(cycles * 3);
     }
 }
 
@@ -71,7 +79,6 @@ impl Mem for Bus {
                 let mirror_down_addr = addr & 0b0010000_00000111;
                 self.mem_read(mirror_down_addr)
             }
-            0x4014 => todo!("DMA"),
             0x8000..=0xFFFF => self.read_prg_rom(addr),
             _ => {
                 // println!("Ignoring mem access at {}", addr);
@@ -96,7 +103,7 @@ impl Mem for Bus {
                 let mirror_down_addr = addr & 0b0010000_00000111;
                 self.mem_write(mirror_down_addr, data);
             }
-
+            0x4014 => todo!("DMA"),
             0x8000..=0xFFFF => {
                 panic!("Attempt to write to Cartridge ROM space")
             }
