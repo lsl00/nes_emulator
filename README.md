@@ -6,10 +6,11 @@ brew install sdl3 sdl2-compat
 RUSTFLAGS="-L native=$HomebrewPath/lib" cargo run --release pacman.nes
 ```
 
-= Screenshot
-![](screenshot_pacman.jpg)
+# Screenshot
 
-= 目前的键位映射
+![Screenshot](./screenshot_pacman.jpg)
+
+# 目前的键位映射
 - `A` : Button A
 - `S` : Button B
 - 键盘上的上下左右 : JoyPad的上下左右
@@ -17,6 +18,6 @@ RUSTFLAGS="-L native=$HomebrewPath/lib" cargo run --release pacman.nes
 - `Enter` : JoyPad的Start
 
 
-= TODO
+# TODO
 - [ ] PPU Scrolling
 - [ ] Audio Processing Unit
